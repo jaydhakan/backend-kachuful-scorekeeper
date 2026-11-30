@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from app.api.deps import CurrentAuth, get_spades_tables_service
 from app.db.session import get_session_factory
 from app.live.hub import SPADES, GameKindHooks, hub
+from app.live.sse import EventStreamResponse
 from app.live.table_stream import table_stream
 from app.schemas.seat_invites import SeatInviteIn, SeatInviteOut
 from app.schemas.spades_tables import (
@@ -156,7 +157,7 @@ async def spades_table_events(
         raise
     seen = last_event_id is not None and last_event_id.isdigit()
     send_first = not (seen and int(str(last_event_id)) >= (first.rev or 0))
-    return StreamingResponse(
+    return EventStreamResponse(
         table_stream(
             game_id,
             queue,
@@ -164,8 +165,7 @@ async def spades_table_events(
             send_first=send_first,
             on_ping=partial(stamp_table_seen, game_id, ctx.user.id),
         ),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        on_close=partial(hub.unsubscribe_game, game_id, queue),
     )
 
 

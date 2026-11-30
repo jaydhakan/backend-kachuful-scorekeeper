@@ -2,12 +2,35 @@
 games' followers (`state` and the kind's events) and a user's own stream; all `ping` every 25 s."""
 
 import asyncio
+import contextlib
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.live.hub import RESYNC, LiveMessage, hub
 
 PING_EVERY_S = 25.0
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+class EventStreamResponse(StreamingResponse):
+    """An SSE response whose `on_close` runs however it ends: also when the client leaves before
+    the body starts or mid-frame, where Starlette neither closes the generator nor runs `background`."""
+
+    def __init__(self, body: AsyncGenerator[str, None], on_close: Callable[[], None]) -> None:
+        super().__init__(body, media_type="text/event-stream", headers=SSE_HEADERS)
+        self._body = body
+        self._on_close = on_close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
+            with contextlib.suppress(Exception):
+                await self._body.aclose()
 
 
 def sse(event: str, data: str, event_id: int | None = None) -> str:
@@ -21,7 +44,7 @@ async def live_stream(
     queue: asyncio.Queue[LiveMessage],
     first: LiveMessage | None,
     ping_every_s: float = PING_EVERY_S,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Frames for one viewer until the link is revoked or the viewer leaves."""
     try:
         if first is not None and first.data is not None:
@@ -48,7 +71,7 @@ async def game_stream(
     queue: asyncio.Queue[LiveMessage],
     first: LiveMessage | None,
     ping_every_s: float = PING_EVERY_S,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Frames for an Ishaara follower until the game is deleted or the follower leaves."""
     try:
         if first is not None and first.data is not None:
@@ -72,7 +95,7 @@ async def user_stream(
     queue: asyncio.Queue[LiveMessage],
     hello: str,
     on_ping: Callable[[], Awaitable[object]],
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Frames for one user's stream (`hello`, then their events) until they leave.
 
     `on_ping` runs before each ping (it marks the user seen).

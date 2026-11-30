@@ -1,6 +1,7 @@
 """Ishaara routes: the server runs the game. The key has its own route and is never anywhere else."""
 
 import uuid
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Response
@@ -15,7 +16,7 @@ from app.api.deps import (
 from app.api.etag import IfNoneMatch, respond
 from app.db.session import get_session_factory
 from app.live.hub import ISHAARA, GameKindHooks, hub
-from app.live.sse import game_stream
+from app.live.sse import EventStreamResponse, game_stream
 from app.schemas.ishaara import (
     ActionIn,
     CreateIshaaraIn,
@@ -139,10 +140,8 @@ async def ishaara_events(
         raise
     seen = last_event_id is not None and last_event_id.isdigit()
     first = None if seen and int(str(last_event_id)) >= (state.rev or 0) else state
-    return StreamingResponse(
-        game_stream(game_id, queue, first),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return EventStreamResponse(
+        game_stream(game_id, queue, first), on_close=partial(hub.unsubscribe_game, game_id, queue)
     )
 
 

@@ -256,11 +256,12 @@ class LiveHub:
     def unsubscribe(self, game_id: uuid.UUID, queue: asyncio.Queue[LiveMessage]) -> None:
         """Forget a viewer."""
         viewers = self._subscribers.get(game_id)
-        if viewers is not None:
-            viewers.pop(queue, None)
-            if not viewers:
-                del self._subscribers[game_id]
-            self._spawn(self._publish_presence(game_id))
+        if viewers is None or queue not in viewers:
+            return
+        del viewers[queue]
+        if not viewers:
+            del self._subscribers[game_id]
+        self._spawn(self._publish_presence(game_id))
 
     def seats_present(self, game_id: uuid.UUID) -> frozenset[str]:
         """Seats of a game with at least one follower on any worker."""

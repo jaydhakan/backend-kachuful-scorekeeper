@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.deps import CurrentAuth, get_seat_invites_service
 from app.live.hub import hub
-from app.live.sse import user_stream
+from app.live.sse import EventStreamResponse, user_stream
 from app.schemas.seat_invites import CircleOut, SeatInviteOut, SeatInvitesOut
 from app.services.seat_invites import SeatInvitesService, stamp_seen, stream_hello
 
@@ -52,10 +52,9 @@ async def my_events(
     except BaseException:
         hub.unsubscribe_user(ctx.user.id, queue)
         raise
-    return StreamingResponse(
+    return EventStreamResponse(
         user_stream(ctx.user.id, queue, hello, partial(stamp_seen, ctx.user.id)),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        on_close=partial(hub.unsubscribe_user, ctx.user.id, queue),
     )
 
 

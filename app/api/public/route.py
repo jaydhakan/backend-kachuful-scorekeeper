@@ -1,5 +1,6 @@
 """Public routes: anyone with a link, no login (plan §6.6)."""
 
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Path, Query, Request
@@ -8,7 +9,7 @@ from fastapi.responses import Response, StreamingResponse
 from app.api.deps import OptionalAuth, SessionDep, client_ip
 from app.db.session import get_session_factory
 from app.live.hub import LiveMessage, hub
-from app.live.sse import live_stream
+from app.live.sse import EventStreamResponse, live_stream
 from app.schemas.public import LiveOut, ReactionIn, RecapOut
 from app.services.public import PublicService, load_live_event
 
@@ -50,10 +51,8 @@ async def live_events(
     if last_event_id is None or not last_event_id.isdigit() or int(last_event_id) < rev:
         first = LiveMessage(kind="game", rev=rev, data=body.model_dump_json(by_alias=True))
     queue = await hub.subscribe(game_id, token, counted=not host)
-    return StreamingResponse(
-        live_stream(game_id, queue, first),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return EventStreamResponse(
+        live_stream(game_id, queue, first), on_close=partial(hub.unsubscribe, game_id, queue)
     )
 
 

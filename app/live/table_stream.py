@@ -8,7 +8,7 @@ with the table it last sent, and sends `{seats: boolean[4]}` whenever that chang
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 from app.live.hub import SEAT_PRESENCE, LiveMessage, hub
@@ -85,14 +85,14 @@ async def table_stream(
     send_first: bool,
     on_ping: Callable[[], Awaitable[int | None]],
     ping_every_s: float = PING_EVERY_S,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Frames until the table is deleted or the follower leaves; `on_ping` runs before each ping."""
     seats = _Seats()
-    if first.data is not None:
-        seats.table(first.data)
-        if send_first:
-            yield sse("state", first.data, first.rev)
     try:
+        if first.data is not None:
+            seats.table(first.data)
+            if send_first:
+                yield sse("state", first.data, first.rev)
         while True:
             try:
                 message = await asyncio.wait_for(queue.get(), ping_every_s)
