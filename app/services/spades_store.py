@@ -104,10 +104,10 @@ def _changed_hands(before: Hands | None, after: Hands | None) -> dict[int, list[
 async def load_bundle(game_id: uuid.UUID) -> tuple[int, Bundle] | None:
     """The live hub's loader: the state, hands and invites once per change; None once gone."""
     async with get_session_factory()() as session:
-        state = await spades_tables_repository.payload(session, game_id)
-        if state is None:
+        found = await spades_tables_repository.snapshot(session, game_id)
+        if found is None:
             return None
-        hands = await spades_tables_repository.hands(session, game_id)
+        state, hands = found
         invites = await SpadesStore(session).invites(game_id, state)
     return int(state["rev"]), Bundle(state, hands, invites)
 

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, delete, exists, func, insert, or_, select, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,12 +116,24 @@ class SpadesTablesRepository:
         )
         return (await session.execute(stmt)).scalar_one_or_none()
 
-    async def payload(self, session: AsyncSession, game_id: uuid.UUID) -> dict[str, Any] | None:
-        """A live table's public state (the hub's read per change)."""
-        stmt = select(Game.payload).where(
+    async def snapshot(
+        self, session: AsyncSession, game_id: uuid.UUID
+    ) -> tuple[dict[str, Any], list[list[Any]] | None] | None:
+        """A live table's state and its hands (None before the first deal), read in one
+        statement so both come from the same rev; None when there is no such table."""
+        cards = (
+            select(func.jsonb_agg(aggregate_order_by(SpadesHand.cards, SpadesHand.seat)))
+            .where(SpadesHand.game_id == Game.id)
+            .scalar_subquery()
+        )
+        stmt = select(Game.payload, cards).where(
             Game.id == game_id, Game.kind == KIND, Game.deleted_at.is_(None)
         )
-        return (await session.execute(stmt)).scalar_one_or_none()
+        row = (await session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        hands = row[1]
+        return row[0], [list(h) for h in hands] if hands is not None and len(hands) == 4 else None
 
     async def insert_game(self, session: AsyncSession, row: Game) -> None:
         """A new table row; IntegrityError when its open code is taken."""

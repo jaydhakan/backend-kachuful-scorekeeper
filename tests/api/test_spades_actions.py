@@ -7,10 +7,11 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Game, Player, SpadesAction, SpadesGamePlayer, SpadesTableSeat, User
+from app.repositories.spades_tables import spades_tables_repository
 from app.security import rate_limit
 from app.services import spades_store
 from app.services.spades_tables import SpadesTablesService
@@ -180,6 +181,36 @@ async def test_actions_are_rate_limited_per_account_not_per_table(
 
     assert host == [200, 200, 429]
     assert other == 200
+
+
+async def test_a_table_and_its_hands_are_read_in_one_statement(
+    seats: Seats, session: AsyncSession
+) -> None:
+    await started(seats)
+    game_id = uuid.UUID(seats.table)
+    rev = await _rev(seats)
+    await create(seats)
+    lobby = uuid.UUID(seats.table)
+    statements: list[str] = []
+
+    def count(*args: Any) -> None:
+        statements.append(str(args[2]))
+
+    engine = session.bind.sync_engine  # type: ignore[union-attr]
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        found = await spades_tables_repository.snapshot(session, game_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+    assert found is not None and len(statements) == 1
+    state, hands = found
+    assert state["rev"] == rev
+    assert hands == await spades_tables_repository.hands(session, game_id)
+    assert hands is not None and [len(h) for h in hands] == [13, 13, 13, 13]
+    before_deal = await spades_tables_repository.snapshot(session, lobby)
+    assert before_deal is not None and before_deal[1] is None
+    assert await spades_tables_repository.snapshot(session, uuid.uuid4()) is None
 
 
 async def test_a_full_hand_then_end_game_derives_board_rows(

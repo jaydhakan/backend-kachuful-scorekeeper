@@ -205,11 +205,11 @@ class SpadesTablesService:
 
     async def get(self, game_id: uuid.UUID, user: User) -> SpViewOut:
         """`GET /tables/{id}`: anyone signed in; only a seated viewer sees cards (their own)."""
-        row = await spades_tables_repository.get_row(self.session, game_id)
-        if row is None:
+        found = await spades_tables_repository.snapshot(self.session, game_id)
+        if found is None:
             raise not_found()
-        hands = await self.store.hands(game_id)
-        return await self.store.view(game_id, row.payload, hands, user)
+        state, hands = found
+        return await self.store.view(game_id, state, hands, user)
 
     async def follow(self, game_id: uuid.UUID, user: User) -> LiveMessage:
         """The first `state` frame for an events stream; marks the account's seat seen."""
