@@ -510,9 +510,12 @@ class LiveHub:
         if not self._games.get(game_id):
             return
         loaded = await self._load(hooks.loader, game_id)
-        if loaded is _FAILED:
-            return
         followers = dict(self._games.get(game_id, {}))
+        if loaded is _FAILED:
+            # No state to send, but the events (`ended`) are still news; the ping's rev tells
+            # the phone it missed a state.
+            _offer_all(followers, extras)
+            return
         if loaded is None:
             _offer_all(followers, [LiveMessage(kind="closed")])
             return

@@ -170,6 +170,29 @@ async def test_a_load_that_keeps_failing_gives_up_without_breaking_the_next_one(
     assert [m.rev for m in _drain(queue)] == [4]
 
 
+async def test_a_failed_load_still_hands_out_its_events(
+    hub: LiveHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_sleep = asyncio.sleep
+
+    async def fast(_: float) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(hub_module.asyncio, "sleep", fast)
+
+    async def load(_: uuid.UUID) -> tuple[int, Any]:
+        raise OSError("down")
+
+    hooks = GameKindHooks(loader=load, frame_for=_frame, events=("ended",))
+    hub.register_game_kind(KIND, hooks)
+    game_id = uuid.uuid4()
+    queue = await hub.subscribe_game(KIND, game_id, "0")
+
+    await hub._dispatch(_note(game_id, data={"ended": {"status": "finished"}}))
+
+    assert [(m.kind, m.data) for m in _drain(queue)] == [("ended", '{"status": "finished"}')]
+
+
 async def test_a_games_bookkeeping_goes_when_its_last_follower_leaves(hub: LiveHub) -> None:
     gate = Gate()
     gate.release.set()
