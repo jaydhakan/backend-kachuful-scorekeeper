@@ -168,6 +168,20 @@ async def test_a_reaction_never_reloads_link_watchers_and_reaches_them_only_when
     assert sent == expected
 
 
+async def test_actions_are_rate_limited_per_account_not_per_table(
+    seats: Seats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await create(seats)
+    await seats.clients[1].post(f"{seats.path}/join", json={})
+    monkeypatch.setattr(rate_limit, "SPADES_ACTION", rate_limit.Limit("spades-action", 2, 60))
+
+    host = [(await act(seats, 0, "timeout")).status_code for _ in range(3)]
+    other = (await act(seats, 1, "timeout")).status_code
+
+    assert host == [200, 200, 429]
+    assert other == 200
+
+
 async def test_a_full_hand_then_end_game_derives_board_rows(
     seats: Seats, session: AsyncSession
 ) -> None:

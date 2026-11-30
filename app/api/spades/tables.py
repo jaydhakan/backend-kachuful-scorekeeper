@@ -113,7 +113,7 @@ async def act_at_spades_table(
 ) -> SpViewOut:
     """Apply one action. A known `actionId` returns the view; `timeout` on a settled turn is a
     no-op. `409 stale`, `403 not_your_turn` and `422 invalid_action {reason}` carry `game`."""
-    await rate_limit.enforce(rate_limit.SPADES_ACTION, f"game:{game_id}")
+    await rate_limit.enforce(rate_limit.SPADES_ACTION, f"game:{game_id}:user:{ctx.user.id}")
     return await service.act(game_id, body, ctx.user)
 
 

@@ -27,7 +27,8 @@ PLAYER_CHECK = Limit("check", 60, 60)
 # Ishaara: actions per game, creates per user.
 ISHAARA_ACTION = Limit("ishaara-action", 60, 60)
 ISHAARA_CREATE = Limit("ishaara-create", 20, 3600)
-# Spades online: actions per game, tables created per user.
+# Spades online: actions per account at a table (one phone's retries never block the others),
+# tables created per user.
 SPADES_ACTION = Limit("spades-action", 300, 60)
 SPADES_CREATE = Limit("spades-create", 20, 3600)
 # Seat invites a host sends, per user.
