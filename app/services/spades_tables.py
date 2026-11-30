@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Game, User
+from app.db.session import get_session_factory
 from app.domain.ishaara.text import js_trim, utf16_len
 from app.domain.spades import NAME_MAX, apply_action, deck, new_table, rematch_table, rules_ok
 from app.domain.spades import set_rules as domain_set_rules
@@ -360,10 +361,10 @@ class SpadesTablesService:
             await self._open_rematch(row, state, bool(action.get("swap")))
         if ending:
             await self.finish_derived(row.id, state)
-        elif _hand_ended(before, state):
-            # Hand moments are earned as each hand ends, not only at the end of the game.
-            await progress_game(self.session, KIND, row.id, _player_ids(state), finished=False)
         await self.session.commit()
+        # Hand moments are earned as each hand ends, not only at the end of the game.
+        if ending or _hand_ended(before, state):
+            await progress_after(row.id, state)
 
     async def _open_rematch(self, row: Game, old: State, swap: bool) -> None:
         """The rematch's lobby: same people, rules and name, nobody ready, a new code."""
@@ -381,7 +382,10 @@ class SpadesTablesService:
         await derived_repository.refresh_player_counters(self.session, _player_ids(state))
 
     async def finish_derived(self, game_id: uuid.UUID, state: State) -> None:
-        """A table just ended: its board rows (none when cancelled), counters, invites."""
+        """A table just ended: its board rows (none when cancelled), counters, invites.
+
+        Written with the ending action (no job rebuilds them); the caller runs `progress_after`
+        once that has committed."""
         result = state["result"]
         if result is not None:
             seats = [None if s["who"] is None else s["who"]["playerId"] for s in state["seats"]]
@@ -391,7 +395,6 @@ class SpadesTablesService:
             await spades_derived_repository.replace_players(self.session, game_id, dicts)
         players = _player_ids(state)
         await derived_repository.refresh_player_counters(self.session, players)
-        await progress_game(self.session, KIND, game_id, players, finished=result is not None)
         await app_state_repository.bump(self.session)
         await SeatInvitesService(self.session).expire_for_game(game_id)
 
@@ -506,7 +509,28 @@ class SpadesTablesService:
         await self.store.save(row, result.state, data=_ended_event(result.state))
         await self.finish_derived(game_id, result.state)
         await self.session.commit()
+        await progress_after(game_id, result.state)
         return True
+
+
+async def progress_after(game_id: uuid.UUID, state: State) -> None:
+    """A hand or the game ended and has committed: achievements, careers, Sikke, rewards (with
+    their status news) and nights, in their own transaction, outside the table's row lock.
+
+    A failure is logged and never undoes the action. The jobs repair it: `recompute-achievements
+    --game spades` (achievements, careers, the finished feed item), `recompute-crowns` then
+    `recompute-sikke` (titles, then Sikke and bounties), `recompute-milestones`, `close-nights
+    --all` (closed nights). Status news lost this way is not resent.
+    """
+    finished = state["result"] is not None
+    try:
+        async with get_session_factory()() as session:
+            # One table's progressions run in turn, as they did under the row lock.
+            await games_repository.lock(session, game_id)
+            await progress_game(session, KIND, game_id, _player_ids(state), finished=finished)
+            await session.commit()
+    except Exception:
+        logger.exception("spades progression failed", extra={"game_id": str(game_id)})
 
 
 def _idle(row: Game, idle_before: datetime) -> bool:

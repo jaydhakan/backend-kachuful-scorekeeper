@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Game, Player, SpadesAction, SpadesGamePlayer, SpadesTableSeat, User
 from app.repositories.spades_tables import spades_tables_repository
 from app.security import rate_limit
-from app.services import spades_store
+from app.services import spades_store, spades_tables
 from app.services.spades_store import stamp_table_seen
 from app.services.spades_tables import SpadesTablesService
 from tests.factories import make_user
@@ -212,6 +212,63 @@ async def test_a_table_and_its_hands_are_read_in_one_statement(
     before_deal = await spades_tables_repository.snapshot(session, lobby)
     assert before_deal is not None and before_deal[1] is None
     assert await spades_tables_repository.snapshot(session, uuid.uuid4()) is None
+
+
+async def _failing_progress(*_: Any, **__: Any) -> None:
+    raise RuntimeError("progression down")
+
+
+async def test_a_hand_ending_play_stands_when_its_progression_fails(
+    seats: Seats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await started(seats)
+    await bid_all(seats, (5, 3, 3, 2))
+    await play_cards(seats, 51)
+    rev = await _rev(seats)
+    monkeypatch.setattr(spades_tables, "progress_game", _failing_progress)
+
+    last = await play_cards(seats, 1)
+
+    assert last["table"]["phase"] == "handEnd" and last["table"]["rev"] == rev + 1
+    assert (await view(seats, 2))["table"]["rev"] == rev + 1
+
+
+async def test_an_ending_action_stands_and_keeps_its_board_rows_when_progression_fails(
+    seats: Seats, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await started(seats)
+    await bid_all(seats, (5, 3, 3, 2))
+    await play_cards(seats)
+    rev = await _rev(seats)
+    monkeypatch.setattr(spades_tables, "progress_game", _failing_progress)
+
+    ended = await act(seats, 0, "endGame")
+
+    assert ended.status_code == 200, ended.text
+    assert ended.json()["table"]["status"] == "finished"
+    assert ended.json()["table"]["rev"] == rev + 1
+    count = select(func.count()).select_from(SpadesGamePlayer)
+    assert (await session.execute(count)).scalar_one() == 4
+
+
+async def test_a_hands_progression_runs_after_the_action_has_committed(
+    seats: Seats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await started(seats)
+    await bid_all(seats, (5, 3, 3, 2))
+    await play_cards(seats, 51)
+    seen_revs: list[int] = []
+
+    async def spy(session: AsyncSession, kind: Any, game_id: uuid.UUID, *a: Any, **k: Any) -> None:
+        rev = await spades_tables_repository.rev(session, game_id)
+        assert rev is not None
+        seen_revs.append(rev)
+
+    monkeypatch.setattr(spades_tables, "progress_game", spy)
+
+    last = await play_cards(seats, 1)
+
+    assert seen_revs == [last["table"]["rev"]]
 
 
 async def test_a_full_hand_then_end_game_derives_board_rows(
