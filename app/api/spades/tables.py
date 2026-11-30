@@ -117,6 +117,18 @@ async def act_at_spades_table(
     return await service.act(game_id, body, ctx.user)
 
 
+@spades_tables_router.post("/{game_id}/seen", status_code=204)
+async def see_spades_table(game_id: _TableId, ctx: CurrentAuth, service: _TablesDep) -> None:
+    """The phone is at the table (send every 20 s while it shows the table, and on coming back).
+
+    Stamps my seat seen: with the timer off, a seat is timed out 60 s after it was last seen, and
+    once a phone sends this, its stream's pings no longer count. No body, no rev; a caller without
+    a seat changes nothing. `404` when the table is gone; its own rate limit, apart from actions.
+    """
+    await rate_limit.enforce(rate_limit.SPADES_SEEN, f"game:{game_id}:user:{ctx.user.id}")
+    await service.seen(game_id, ctx.user)
+
+
 @spades_tables_router.post("/{game_id}/seat-invites", response_model=SeatInviteOut, status_code=201)
 async def invite_to_spades_table(
     game_id: _TableId, body: SeatInviteIn, ctx: CurrentAuth, service: _TablesDep

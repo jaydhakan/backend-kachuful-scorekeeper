@@ -7,12 +7,14 @@ never imports the seat-invites service. Writes never commit; callers do.
 import json
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Game, User
 from app.db.session import get_session_factory
+from app.domain.spades.timer import ABSENT_MS
 from app.domain.time import from_ms, now_utc, to_ms
 from app.exceptions import ApiError, ErrorCode
 from app.live.hub import SPADES, STATELESS, notify
@@ -209,10 +211,15 @@ def now_ms() -> int:
 async def stamp_table_seen(game_id: uuid.UUID, user_id: uuid.UUID) -> int | None:
     """Mark the account's seat at this table seen now and return the table's rev (stream pings).
 
-    Own short session; the rev lets a phone that missed a `state` see it is behind.
+    Own short session; the rev lets a phone that missed a `state` see it is behind. A phone that
+    sent `seen` within ABSENT_MS is left to its own word: a stream outlives a lost network.
     """
+    now = now_utc()
+    quiet_before = now - timedelta(milliseconds=ABSENT_MS)
     async with get_session_factory()() as session:
-        await spades_tables_repository.touch_seen(session, game_id, user_id, now_utc())
+        await spades_tables_repository.touch_seen_by_ping(
+            session, game_id, user_id, now, quiet_before
+        )
         rev = await spades_tables_repository.rev(session, game_id)
         await session.commit()
     return rev

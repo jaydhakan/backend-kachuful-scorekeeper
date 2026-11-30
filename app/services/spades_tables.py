@@ -219,6 +219,16 @@ class SpadesTablesService:
             await self.session.commit()
         return LiveMessage(kind="state", rev=int(view.table["rev"]), data=view.model_dump_json())
 
+    async def seen(self, game_id: uuid.UUID, user: User) -> None:
+        """`POST /tables/{id}/seen`: the phone is at the table; stamps the caller's seat (if any)
+        seen, which the timer-off away check counts from. No rev, no frames. Commits."""
+        if await spades_tables_repository.rev(self.session, game_id) is None:
+            raise not_found()
+        await spades_tables_repository.touch_seen(
+            self.session, game_id, user.id, now_utc(), phone=True
+        )
+        await self.session.commit()
+
     async def join(self, game_id: uuid.UUID, body: JoinTableIn, user: User) -> SpViewOut:
         """`POST /tables/{id}/join`: take or move to a seat (lobby), or the seat a Replace opened."""
         row = await self.store.locked(game_id)

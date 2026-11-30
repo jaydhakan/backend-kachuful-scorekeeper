@@ -14,6 +14,7 @@ from app.db.models import Game, Player, SpadesAction, SpadesGamePlayer, SpadesTa
 from app.repositories.spades_tables import spades_tables_repository
 from app.security import rate_limit
 from app.services import spades_store
+from app.services.spades_store import stamp_table_seen
 from app.services.spades_tables import SpadesTablesService
 from tests.factories import make_user
 from tests.ishaara_builder import (
@@ -332,6 +333,79 @@ async def test_timer_off_times_out_only_a_seat_away_for_60_seconds(
     _error(seen_lately, 422, "invalid_action", "too-early")
     assert seen_lately.json()["game"]["table"]["deadline"] is None
     assert away.status_code == 200 and away.json()["table"]["bids"][0] == 1
+
+
+async def _seen(seats: Seats, seat: int) -> None:
+    response = await seats.clients[seat].post(f"{seats.path}/seen")
+    assert response.status_code == 204, response.text
+
+
+async def test_timer_off_counts_a_seats_absence_from_its_phones_seen(
+    seats: Seats, clock: Clock
+) -> None:
+    await started(seats, timerSec=None)
+    clock.advance(120)
+    await _seen(seats, 0)
+    clock.advance(59)
+    early = await act(seats, 2, "timeout")
+    clock.advance(2)
+    away = await act(seats, 2, "timeout")
+
+    _error(early, 422, "invalid_action", "too-early")
+    assert away.status_code == 200 and away.json()["table"]["bids"][0] == 1
+
+
+async def test_after_a_seen_the_streams_ping_no_longer_keeps_the_seat_seen(
+    seats: Seats, clock: Clock
+) -> None:
+    await started(seats, timerSec=None)
+    clock.advance(120)
+    await _seen(seats, 0)
+    clock.advance(30)
+    await stamp_table_seen(uuid.UUID(seats.table), seats.users[0].id)
+    clock.advance(31)
+
+    away = await act(seats, 2, "timeout")
+
+    assert away.status_code == 200 and away.json()["table"]["bids"][0] == 1
+
+
+@pytest.mark.parametrize("phone_seen", [False, True], ids=["older-app", "seen-a-minute-ago"])
+async def test_the_ping_still_keeps_a_seat_seen_without_a_recent_seen(
+    seats: Seats, clock: Clock, phone_seen: bool
+) -> None:
+    await started(seats, timerSec=None)
+    clock.advance(120)
+    if phone_seen:
+        await _seen(seats, 0)
+        clock.advance(61)
+    await stamp_table_seen(uuid.UUID(seats.table), seats.users[0].id)
+    clock.advance(59)
+
+    early = await act(seats, 2, "timeout")
+
+    _error(early, 422, "invalid_action", "too-early")
+
+
+async def test_seen_needs_the_table_changes_no_rev_and_has_its_own_limit(
+    seats: Seats, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await create(seats)
+    rev = await _rev(seats)
+    monkeypatch.setattr(rate_limit, "SPADES_SEEN", rate_limit.Limit("spades-seen", 1, 60))
+
+    not_seated = await seats.clients[2].post(f"{seats.path}/seen")
+    host = await seats.clients[0].post(f"{seats.path}/seen")
+    again = await seats.clients[0].post(f"{seats.path}/seen")
+    action = await act(seats, 0, "ready")
+    gone = await seats.clients[1].post(f"/api/spades/tables/{uuid.uuid4()}/seen")
+    signed_out = await client.post(f"{seats.path}/seen")
+
+    assert (not_seated.status_code, host.status_code) == (204, 204)
+    _error(again, 429, "rate_limited")
+    assert action.status_code == 200 and action.json()["table"]["rev"] == rev + 1
+    _error(gone, 404, "not_found")
+    _error(signed_out, 401, "unauthenticated")
 
 
 async def _make_seat_away(seats: Seats, clock: Clock, seat: int = 1) -> None:

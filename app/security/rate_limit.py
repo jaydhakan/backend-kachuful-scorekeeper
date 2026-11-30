@@ -31,6 +31,8 @@ ISHAARA_CREATE = Limit("ishaara-create", 20, 3600)
 # tables created per user.
 SPADES_ACTION = Limit("spades-action", 300, 60)
 SPADES_CREATE = Limit("spades-create", 20, 3600)
+# A phone's "I'm at the table" (every 20 s), per account at a table; apart from the actions.
+SPADES_SEEN = Limit("spades-seen", 30, 60)
 # Seat invites a host sends, per user.
 SEAT_INVITE_CREATE = Limit("seat-invite-create", 30, 3600)
 

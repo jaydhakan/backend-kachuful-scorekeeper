@@ -771,6 +771,8 @@ class SpadesTableSeat(Base):
     last_done_at: Mapped[datetime | None]
     # Stamped by the seat's stream (open and pings) and its actions: the timer-off away check.
     last_seen_at: Mapped[datetime | None]
+    # When the phone last sent `seen`; while recent, stream pings no longer stamp `last_seen_at`.
+    phone_seen_at: Mapped[datetime | None]
 
 
 class SpadesHand(Base):

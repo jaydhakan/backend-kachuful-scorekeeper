@@ -226,15 +226,47 @@ class SpadesTablesRepository:
         )
 
     async def touch_seen(
-        self, session: AsyncSession, game_id: uuid.UUID, user_id: uuid.UUID, at: datetime
+        self,
+        session: AsyncSession,
+        game_id: uuid.UUID,
+        user_id: uuid.UUID,
+        at: datetime,
+        *,
+        phone: bool = False,
     ) -> None:
-        """The account's seat at this table was seen now (stream or action)."""
+        """The account's seat at this table was seen now (stream open, action, or the phone's
+        own `seen` when `phone`)."""
+        values = {"last_seen_at": at, "phone_seen_at": at} if phone else {"last_seen_at": at}
         await session.execute(
             update(SpadesTableSeat)
             .where(
                 SpadesTableSeat.game_id == game_id,
                 SpadesTableSeat.user_id == user_id,
                 SpadesTableSeat.seat.is_not(None),
+            )
+            .values(**values)
+        )
+
+    async def touch_seen_by_ping(
+        self,
+        session: AsyncSession,
+        game_id: uuid.UUID,
+        user_id: uuid.UUID,
+        at: datetime,
+        phone_quiet_before: datetime,
+    ) -> None:
+        """A stream ping stamps the seat seen, unless its phone sent `seen` since
+        `phone_quiet_before` (then only the phone's own word counts)."""
+        await session.execute(
+            update(SpadesTableSeat)
+            .where(
+                SpadesTableSeat.game_id == game_id,
+                SpadesTableSeat.user_id == user_id,
+                SpadesTableSeat.seat.is_not(None),
+                or_(
+                    SpadesTableSeat.phone_seen_at.is_(None),
+                    SpadesTableSeat.phone_seen_at < phone_quiet_before,
+                ),
             )
             .values(last_seen_at=at)
         )
