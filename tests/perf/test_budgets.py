@@ -10,6 +10,7 @@ import statistics
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from sqlalchemy import func, select
 from app.bootstrap.app import create_app
 from app.db.models import Game, Player, RoundScore
 from app.db.session import dispose_engine, get_session_factory
+from app.domain.spades.legal import legal_plays
 from app.domain.time import now_utc, to_ms
 from app.jobs.fake_games import MINUTE, make_payload
 from app.live.hub import hub
@@ -32,6 +34,17 @@ pytestmark = [
 ]
 
 RUNS = 40
+# Every sample deals and plays a whole hand; the four accounts take turns hosting (create limit).
+HAND_RUNS = 8
+HAND_END_BUDGET_MS = 250
+SPADES_RULES = {
+    "target": 200,
+    "timerSec": 30,
+    "nil": True,
+    "blindNil": False,
+    "minTeamBid": None,
+    "mercy": None,
+}
 BUDGETS_MS = {
     "GET /api/auth/me": 30,
     "GET /api/bootstrap": 80,
@@ -45,6 +58,7 @@ BUDGETS_MS = {
     "GET /api/games": 50,
     "304 Not Modified": 10,
     "live update (PUT to viewer)": 300,
+    "POST /api/spades/tables/{id}/actions (hand-ending play)": HAND_END_BUDGET_MS,
 }
 
 
@@ -146,6 +160,8 @@ async def test_every_endpoint_is_within_its_budget() -> None:
         results["PUT /api/games/{id}"] = p95(uploads)
 
         results["live update (PUT to viewer)"] = await _live_latency(c, players)
+        hand_end = "POST /api/spades/tables/{id}/actions (hand-ending play)"
+        results[hand_end] = await _hand_end_play(transport)
         for game_id in made:
             await c.delete(f"/api/games/{game_id}")
     await hub.close()
@@ -185,4 +201,86 @@ async def _live_latency(c: httpx.AsyncClient, players: list[Player]) -> float:
                 pass
         samples.append((time.perf_counter() - started) * 1000)
     await c.delete(f"/api/games/{payload['syncId']}")
+    return max(samples)
+
+
+async def _seat_clients(
+    stack: AsyncExitStack, transport: httpx.ASGITransport
+) -> list[httpx.AsyncClient]:
+    clients = []
+    for k in range(4):
+        c = await stack.enter_async_context(
+            httpx.AsyncClient(transport=transport, base_url="http://test", headers=WRITE_HEADERS)
+        )
+        login = await c.post(
+            "/api/auth/login", json={"email": f"load{k}@kachuful.test", "password": "load-demo"}
+        )
+        assert login.status_code == 200, login.text
+        clients.append(c)
+    return clients
+
+
+async def _sp_act(c: httpx.AsyncClient, path: str, rev: int, type_: str, **fields: Any) -> Any:
+    body = {"actionId": str(uuid.uuid4()), "rev": rev, "type": type_, **fields}
+    response = await c.post(f"{path}/actions", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _dealt_to_last_card(clients: list[httpx.AsyncClient], host: int) -> tuple[str, Any]:
+    """A table with four seated, dealt, bid and played down to its last card."""
+    table_id = str(uuid.uuid4())
+    response = await clients[host].post(
+        "/api/spades/tables", json={"id": table_id, "rules": SPADES_RULES}
+    )
+    assert response.status_code == 201, response.text
+    path = f"/api/spades/tables/{table_id}"
+    for k in range(4):
+        if k != host:
+            assert (await clients[k].post(f"{path}/join", json={})).status_code == 200
+    seat_of = {}
+    for c in clients:
+        view = (await c.get(path)).json()
+        seat_of[view["me"]["seat"]] = c
+    view = (await clients[host].get(path)).json()
+    for seat in range(4):
+        view = await _sp_act(seat_of[seat], path, view["table"]["rev"], "ready")
+    view = await _sp_act(seat_of[0], path, view["table"]["rev"], "drawForDeal")
+    view = await _sp_act(seat_of[view["table"]["turn"]], path, view["table"]["rev"], "deal")
+    while view["table"]["phase"] == "bidding":
+        turn = view["table"]["turn"]
+        if not view["table"]["looked"][turn]:
+            view = await _sp_act(seat_of[turn], path, view["table"]["rev"], "look")
+        view = await _sp_act(seat_of[turn], path, view["table"]["rev"], "bid", bid=3)
+    for _ in range(51):
+        c, card = await _next_play(seat_of, path, view)
+        view = await _sp_act(c, path, view["table"]["rev"], "play", card=card)
+    return path, (seat_of, view)
+
+
+async def _next_play(
+    seat_of: dict[int, httpx.AsyncClient], path: str, view: Any
+) -> tuple[httpx.AsyncClient, Any]:
+    """The seat to play's client and its first legal card."""
+    table = view["table"]
+    c = seat_of[table["turn"]]
+    hand = (await c.get(path)).json()["me"]["hand"]
+    return c, legal_plays(hand, table["trick"], table["broken"])[0]
+
+
+async def _hand_end_play(transport: httpx.ASGITransport) -> float:
+    """The play that ends a hand: it now commits before the hand's progression runs."""
+    samples = []
+    async with AsyncExitStack() as stack:
+        clients = await _seat_clients(stack, transport)
+        for k in range(HAND_RUNS):
+            host = k % 4
+            path, (seat_of, view) = await _dealt_to_last_card(clients, host)
+            c, card = await _next_play(seat_of, path, view)
+            started = time.perf_counter()
+            view = await _sp_act(c, path, view["table"]["rev"], "play", card=card)
+            samples.append((time.perf_counter() - started) * 1000)
+            assert view["table"]["phase"] == "handEnd"
+            await _sp_act(clients[host], path, view["table"]["rev"], "cancelGame")
+            assert (await clients[host].delete(path)).status_code == 204
     return max(samples)
