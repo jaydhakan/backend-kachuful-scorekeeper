@@ -3,6 +3,7 @@ seat invite, the end of a game and what it derives, rematch, auto-end and the re
 
 import uuid
 from datetime import timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Game, Player, SpadesAction, SpadesGamePlayer, SpadesTableSeat, User
 from app.security import rate_limit
+from app.services import spades_store
 from app.services.spades_tables import SpadesTablesService
 from tests.factories import make_user
 from tests.ishaara_builder import (
@@ -133,6 +135,37 @@ async def test_a_reaction_is_sent_not_stored_and_limited(
     _error(bad, 422, "invalid_action", "bad-emoji")
     count = select(func.count()).select_from(SpadesAction)
     assert (await session.execute(count)).scalar_one() == 0
+
+
+@pytest.mark.parametrize("reactions", [True, False])
+async def test_a_reaction_never_reloads_link_watchers_and_reaches_them_only_when_shown(
+    seats: Seats, monkeypatch: pytest.MonkeyPatch, reactions: bool
+) -> None:
+    await create(seats)
+    await seats.clients[1].post(f"{seats.path}/join", json={})
+    link = await seats.clients[0].post(f"/api/games/{seats.table}/links", json={"kind": "live"})
+    assert link.status_code == 201, link.text
+    switched = await seats.clients[0].patch(
+        f"/api/games/{seats.table}/links/live", json={"reactions": reactions}
+    )
+    assert switched.status_code == 200, switched.text
+    sent: list[tuple[str, object]] = []
+    real = spades_store.notify
+
+    async def spy(session: AsyncSession, game_id: uuid.UUID, kind: str, **kw: Any) -> None:
+        sent.append((kind, kw.get("data")))
+        await real(session, game_id, kind, **kw)
+
+    monkeypatch.setattr(spades_store, "notify", spy)
+
+    assert (await act(seats, 1, "react", emoji="🔥")).status_code == 200
+
+    expected: list[tuple[str, object]] = [
+        ("spades", {"reaction": {"seat": 1, "emoji": "🔥"}, "stateless": True})
+    ]
+    if reactions:
+        expected.append(("reaction", {"seat": 1, "emoji": "🔥"}))
+    assert sent == expected
 
 
 async def test_a_full_hand_then_end_game_derives_board_rows(

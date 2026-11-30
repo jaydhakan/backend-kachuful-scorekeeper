@@ -24,7 +24,7 @@ from app.domain.spades.stats import player_rows
 from app.domain.spades.types import ApplyCtx
 from app.domain.time import from_ms, now_utc, to_ms
 from app.exceptions import ApiError, ErrorCode
-from app.live.hub import STATELESS, LiveMessage
+from app.live.hub import LiveMessage
 from app.logger import get_logger
 from app.render import run_in_thread
 from app.render.qr import qr_svg
@@ -320,7 +320,7 @@ class SpadesTablesService:
         if not SPADES_REACTION.hit(f"{game_id}:{seat}"):
             raise ApiError(429, ErrorCode.RATE_LIMITED, "Easy there.", retryAfter=2)
         reaction = {"seat": seat, "emoji": action.get("emoji")}
-        await self.store.tell(game_id, {"reaction": reaction, STATELESS: True})
+        await self.store.react(game_id, reaction)
         await self.session.commit()
         return await self.store.view(game_id, state, hands, user)
 

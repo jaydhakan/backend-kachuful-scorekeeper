@@ -15,7 +15,8 @@ from app.db.models import Game, User
 from app.db.session import get_session_factory
 from app.domain.time import from_ms, now_utc, to_ms
 from app.exceptions import ApiError, ErrorCode
-from app.live.hub import SPADES, notify
+from app.live.hub import SPADES, STATELESS, notify
+from app.repositories.share_links import share_links_repository
 from app.repositories.spades_tables import (
     KIND,
     Occupant,
@@ -190,6 +191,14 @@ class SpadesStore:
         """NOTIFY the table's followers and its live-link watchers (delivered on commit)."""
         await notify(self.session, game_id, SPADES, data=data)
         await notify(self.session, game_id, "game")
+
+    async def react(self, game_id: uuid.UUID, reaction: dict[str, Any]) -> None:
+        """A players' reaction to the followers, and to live-link watchers only when their link
+        shows reactions; it never reloads the table for anyone (delivered on commit)."""
+        await notify(self.session, game_id, SPADES, data={"reaction": reaction, STATELESS: True})
+        link = await share_links_repository.active(self.session, game_id, "live")
+        if link is not None and link.reactions:
+            await notify(self.session, game_id, "reaction", data=reaction)
 
 
 def now_ms() -> int:
