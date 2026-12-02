@@ -23,6 +23,10 @@ jobs:
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # id-token: the GitHub OIDC token Tailscale trusts for the tailnet login.
+    permissions:
+      contents: read
+      id-token: write
     environment:
       name: production
     env:
@@ -42,14 +46,15 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
 
       # SSH is reachable only over Tailscale (port 22 is closed to the internet),
-      # so the runner joins the tailnet as an ephemeral tag:ci node first.
+      # so the runner joins the tailnet as an ephemeral tag:ci node first. It logs
+      # in with GitHub's OIDC token (Tailscale trust credential), no stored secret.
       # DEPLOY_HOST is the server's Tailscale IP.
       - name: Join Tailscale
         if: steps.gate.outputs.skip != 'true'
         uses: tailscale/github-action@v4
         with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
           tags: tag:ci
           ping: ${{ vars.DEPLOY_HOST }}
 
